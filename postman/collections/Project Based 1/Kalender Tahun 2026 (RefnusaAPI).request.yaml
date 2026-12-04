@@ -1,0 +1,6 @@
+$kind: http-request
+url: http://localhost:4000/holidays?year=700
+method: GET
+queryParams:
+  year: "700"
+order: 18000

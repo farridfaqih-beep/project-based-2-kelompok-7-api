@@ -1,0 +1,19 @@
+$kind: http-request
+url: http://localhost:4000/bookings/summary
+method: POST
+body:
+  type: json
+  content: "{\r
+
+    \  \"nama_pelanggan\": \"Uji Postman\",\r
+
+    \  \"tanggal_booking\": \"2026-12-25\",\r
+
+    \  \"paket\": \"Prewedding\",\r
+
+    \  \"jumlah_orang\": 2,\r
+
+    \  \"status\": \"menunggu\"\r
+
+    }"
+order: 8684

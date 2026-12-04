@@ -1,0 +1,19 @@
+$kind: http-request
+url: http://localhost:4000/bookings/11
+method: PUT
+body:
+  type: json
+  content: "{\r
+
+    \  \"nama_pelanggan\": \"Uji Postman Update\",\r
+
+    \  \"tanggal_booking\": \"2026-12-25\",\r
+
+    \  \"paket\": \"Graduation\",\r
+
+    \  \"jumlah_orang\": 3,\r
+
+    \  \"status\": \"dikonfirmasi\"\r
+
+    }"
+order: 13000

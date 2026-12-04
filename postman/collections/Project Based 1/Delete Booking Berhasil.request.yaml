@@ -1,0 +1,4 @@
+$kind: http-request
+url: http://localhost:4000/bookings/11
+method: DELETE
+order: 16000

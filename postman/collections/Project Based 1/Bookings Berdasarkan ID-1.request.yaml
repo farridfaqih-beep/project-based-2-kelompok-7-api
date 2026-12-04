@@ -1,0 +1,5 @@
+$kind: http-request
+name: Bookings Berdasarkan ID
+url: http://localhost:4000/bookings/99
+method: GET
+order: 4000

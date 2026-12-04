@@ -1,0 +1,7 @@
+$kind: http-request
+name: Kalender Tahun 2026 (RefnusaAPI)
+url: http://localhost:4000/holidays?year=2026
+method: GET
+queryParams:
+  year: "2026"
+order: 17000

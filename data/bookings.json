@@ -1,0 +1,80 @@
+[
+  {
+    "id": 1,
+    "nama_pelanggan": "Faqih",
+    "tanggal_booking": "2026-10-10",
+    "paket": "Prewedding",
+    "jumlah_orang": 2,
+    "status": "menunggu"
+  },
+  {
+    "id": 2,
+    "nama_pelanggan": "Algy",
+    "tanggal_booking": "2026-10-12",
+    "paket": "Wedding",
+    "jumlah_orang": 4,
+    "status": "dikonfirmasi"
+  },
+  {
+    "id": 3,
+    "nama_pelanggan": "Selli",
+    "tanggal_booking": "2026-10-15",
+    "paket": "Graduation",
+    "jumlah_orang": 3,
+    "status": "selesai"
+  },
+  {
+    "id": 4,
+    "nama_pelanggan": "Fivian",
+    "tanggal_booking": "2026-10-18",
+    "paket": "Family",
+    "jumlah_orang": 5,
+    "status": "menunggu"
+  },
+  {
+    "id": 5,
+    "nama_pelanggan": "Fariid",
+    "tanggal_booking": "2026-10-30",
+    "paket": "Graduation",
+    "jumlah_orang": 1,
+    "status": "dikonfirmasi"
+  },
+  {
+    "id": 6,
+    "nama_pelanggan": "Selvianti",
+    "tanggal_booking": "2026-11-01",
+    "paket": "Family",
+    "jumlah_orang": 5,
+    "status": "menunggu"
+  },
+  {
+    "id": 7,
+    "nama_pelanggan": "Intan",
+    "tanggal_booking": "2026-12-24",
+    "paket": "Graduation",
+    "jumlah_orang": 3,
+    "status": "menunggu"
+  },
+  {
+    "id": 9,
+    "nama_pelanggan": "Uji Postman Diperbarui",
+    "tanggal_booking": "2026-12-24",
+    "paket": "Prewedding",
+    "jumlah_orang": 3,
+    "status": "dikonfirmasi"
+  },
+  {
+    "id": 10,
+    "nama_pelanggan": "popopo",
+    "tanggal_booking": "2026-12-24",
+    "paket": "Graduation",
+    "jumlah_orang": 3,
+    "status": "dikonfirmasi",
+    "informasi_tanggal": {
+      "hari_libur": true,
+      "nama_hari_libur": "Kelahiran Yesus Kristus",
+      "jenis_hari_libur": "cuti_bersama",
+      "keterangan": "Tanggal booking bertepatan dengan Kelahiran Yesus Kristus."
+    }
+  }
+]

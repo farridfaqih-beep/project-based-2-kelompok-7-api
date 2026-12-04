@@ -1,0 +1,6 @@
+$kind: http-request
+url: http://localhost:4000/bookings/summary?status=menunggu
+method: GET
+queryParams:
+  status: menunggu
+order: 3000
