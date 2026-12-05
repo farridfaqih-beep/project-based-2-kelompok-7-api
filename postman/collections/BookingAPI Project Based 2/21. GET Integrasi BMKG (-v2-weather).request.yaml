@@ -1,0 +1,20 @@
+$kind: http-request
+name: 21. GET Integrasi BMKG (/v2/weather)
+url: "{{base_url}}/v2/weather?adm4=72.71.08.1002"
+method: GET
+headers:
+  x-api-key: "{{api_key}}"
+queryParams:
+  adm4: 72.71.08.1002
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('Status 200 dan atribusi BMKG ada', function () {
+        pm.response.to.have.status(200);
+        const data = pm.response.json();
+        pm.expect(['live', 'stale_cache', 'fallback']).to.include(data.status_data);
+        pm.expect(data.sumber).to.include('BMKG');
+        pm.expect(data.timezone).to.eql('Asia/Makassar');
+      });
+    language: text/javascript
+order: 26000

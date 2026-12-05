@@ -1,0 +1,30 @@
+$kind: http-request
+url: "{{base_url}}/v2/bookings/{{created_booking_id}}"
+method: PUT
+headers:
+  x-api-key: "{{api_key}}"
+  Authorization: Bearer {{token_staff}}
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "customerName": "Uji Runner Palu Updated",
+      "eventDate": "2026-12-25",
+      "packageId": 2,
+      "participantCount": 6,
+      "status": "dikonfirmasi"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('Status 200 OK saat update oleh staff', function () {
+        pm.response.to.have.status(200);
+      });
+      pm.test('Data terupdate sesuai body', function () {
+        const data = pm.response.json();
+        pm.expect(data.status).to.eql('dikonfirmasi');
+        pm.expect(data.participantCount).to.eql(6);
+      });
+    language: text/javascript
+order: 11000

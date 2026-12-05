@@ -1,0 +1,19 @@
+$kind: http-request
+name: 14. GET /v2/bookings (Kontrak Baru)
+url: "{{base_url}}/v2/bookings"
+method: GET
+headers:
+  x-api-key: "{{api_key}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('Status 200 dan bentuk data v2 camelCase', function () {
+        pm.response.to.have.status(200);
+        const data = pm.response.json();
+        pm.expect(data).to.be.an('array');
+        pm.expect(data[0]).to.have.property('customerName');
+        pm.expect(data[0]).to.have.property('packageId');
+        pm.expect(data[0]).to.have.property('package');
+      });
+    language: text/javascript
+order: 17000

@@ -1,0 +1,993 @@
+openapi: 3.0.3
+info:
+  title: BookingAPI - Sistem Pemesanan Paket Acara Palu & Sulawesi Tengah
+  version: 2.2.0
+  description: >-
+    REST API untuk simulasi sistem pencatatan pemesanan paket acara di Kota Palu
+    dan Sulawesi Tengah (Prewedding, Wedding, Graduation, Family). Mendukung
+    versi /v2 (aktif) dan /v1 (deprecated dengan header Sunset), autentikasi
+    API key (x-api-key) dan Bearer token HMAC-SHA256, otorisasi role admin dan
+    staff, serta integrasi Refnusa API (hari libur) dan Data Terbuka BMKG
+    (prakiraan cuaca lokal).
+
+servers:
+  - url: http://localhost:4000
+    description: Server lokal BookingAPI Project Based 2
+
+tags:
+  - name: Auth
+    description: Autentikasi login, profil token, dan keamanan
+  - name: Bookings v2
+    description: Manajemen pemesanan paket acara versi v2 (camelCase + relasi Package)
+  - name: Packages v2
+    description: Resource paket acara (Prewedding, Wedding, Graduation, Family)
+  - name: Integrations v2
+    description: Integrasi kalender hari libur (Refnusa) dan prakiraan cuaca (BMKG)
+  - name: Bookings v1 (Deprecated)
+    description: Endpoint legacy v1 (snake_case) dengan header Sunset
+  - name: Documentation
+    description: Penyajian spesifikasi OpenAPI
+
+security:
+  - ApiKeyAuth: []
+
+paths:
+  /openapi.yaml:
+    get:
+      tags: [Documentation]
+      summary: Mengunduh spesifikasi OpenAPI 3.0.3 dalam format YAML
+      description: Endpoint dokumentasi publik yang dapat diakses tanpa header x-api-key.
+      security: []
+      responses:
+        "200":
+          description: File spesifikasi OpenAPI berhasil dikirim
+          content:
+            text/yaml:
+              schema:
+                type: string
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /login:
+    post:
+      tags: [Auth]
+      summary: Login pengguna untuk memperoleh Bearer token
+      description: >-
+        Memerlukan header x-api-key. Tiga kegagalan login berturut-turut pada
+        username yang sama akan mengunci login username tersebut selama 60 detik (429).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Login berhasil
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /me:
+    get:
+      tags: [Auth]
+      summary: Mengambil profil pengguna aktif dari payload token
+      security:
+        - ApiKeyAuth: []
+          BearerAuth: []
+      responses:
+        "200":
+          description: Informasi pengguna terautentikasi tanpa salt maupun passwordHash
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v2/bookings:
+    get:
+      tags: [Bookings v2]
+      summary: Membaca daftar booking v2
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Filter berdasarkan status booking
+          schema:
+            type: string
+            enum: [menunggu, dikonfirmasi, selesai, dibatalkan]
+        - name: packageId
+          in: query
+          required: false
+          description: Filter berdasarkan ID package
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Daftar booking dalam format v2
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/BookingV2"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+    post:
+      tags: [Bookings v2]
+      summary: Membuat booking baru (v2)
+      security:
+        - ApiKeyAuth: []
+          BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BookingV2Input"
+      responses:
+        "201":
+          description: Booking berhasil dibuat
+          headers:
+            Location:
+              description: Path resource booking yang baru dibuat
+              schema:
+                type: string
+                example: /v2/bookings/11
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingV2"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v2/bookings/summary:
+    get:
+      tags: [Bookings v2]
+      summary: Membaca ringkasan booking v2
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [menunggu, dikonfirmasi, selesai, dibatalkan]
+      responses:
+        "200":
+          description: Daftar ringkasan booking v2
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/BookingV2Summary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v2/bookings/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: ID booking (bilangan bulat positif)
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      tags: [Bookings v2]
+      summary: Membaca detail satu booking v2
+      responses:
+        "200":
+          description: Detail booking v2
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingV2"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+    put:
+      tags: [Bookings v2]
+      summary: Memperbarui data booking v2
+      security:
+        - ApiKeyAuth: []
+          BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BookingV2Input"
+      responses:
+        "200":
+          description: Booking berhasil diperbarui
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingV2"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+    delete:
+      tags: [Bookings v2]
+      summary: Menghapus booking v2 (khusus role admin)
+      security:
+        - ApiKeyAuth: []
+          BearerAuth: []
+      responses:
+        "204":
+          description: Booking berhasil dihapus tanpa body
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v2/packages:
+    get:
+      tags: [Packages v2]
+      summary: Membaca daftar paket acara
+      responses:
+        "200":
+          description: Daftar seluruh paket acara
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Package"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v2/packages/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: ID package (bilangan bulat positif)
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      tags: [Packages v2]
+      summary: Membaca detail satu paket acara
+      responses:
+        "200":
+          description: Detail paket acara
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Package"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v2/holidays:
+    get:
+      tags: [Integrations v2]
+      summary: Mengambil kalender hari libur tahunan dari Refnusa API
+      parameters:
+        - name: year
+          in: query
+          required: false
+          description: Tahun kalender (2000-2100)
+          schema:
+            type: integer
+            example: 2026
+      responses:
+        "200":
+          description: Kalender hari libur (live, stale_cache, atau fallback)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HolidayCalendar"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v2/holidays/{date}:
+    parameters:
+      - name: date
+        in: path
+        required: true
+        description: Tanggal dalam format YYYY-MM-DD
+        schema:
+          type: string
+          example: "2026-12-25"
+    get:
+      tags: [Integrations v2]
+      summary: Memeriksa status hari libur pada tanggal tertentu via Refnusa API
+      responses:
+        "200":
+          description: Informasi hari libur untuk tanggal yang diminta
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HolidayInfo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v2/weather:
+    get:
+      tags: [Integrations v2]
+      summary: Mengambil prakiraan cuaca lokal BMKG berdasarkan kode wilayah ADM4
+      parameters:
+        - name: adm4
+          in: query
+          required: false
+          description: Kode wilayah ADM4 BMKG (default 72.71.08.1002 - Tondo, Mantikulore, Kota Palu)
+          schema:
+            type: string
+            example: "72.71.08.1002"
+        - name: date
+          in: query
+          required: false
+          description: Tanggal acara YYYY-MM-DD (mengembalikan out_of_range jika di luar jendela ~3 hari)
+          schema:
+            type: string
+            example: "2026-12-05"
+      responses:
+        "200":
+          description: Prakiraan cuaca BMKG (live, stale_cache, out_of_range, atau fallback)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WeatherInfo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /v1/bookings:
+    get:
+      tags: [Bookings v1 (Deprecated)]
+      summary: Membaca daftar booking v1 (legacy)
+      description: Akan dihentikan pada 30 Juni 2027. Gunakan /v2/bookings.
+      deprecated: true
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: paket
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Daftar booking format v1
+          headers:
+            Sunset:
+              $ref: "#/components/headers/SunsetHeader"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/BookingV1"
+        "401":
+          $ref: "#/components/responses/UnauthorizedV1"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedV1"
+    post:
+      tags: [Bookings v1 (Deprecated)]
+      summary: Membuat booking baru menggunakan format v1 (legacy)
+      deprecated: true
+      security:
+        - ApiKeyAuth: []
+          BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BookingV1Input"
+      responses:
+        "201":
+          description: Booking v1 berhasil dibuat
+          headers:
+            Sunset:
+              $ref: "#/components/headers/SunsetHeader"
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingV1"
+        "400":
+          $ref: "#/components/responses/BadRequestV1"
+        "401":
+          $ref: "#/components/responses/UnauthorizedV1"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedV1"
+
+  /v1/bookings/summary:
+    get:
+      tags: [Bookings v1 (Deprecated)]
+      summary: Membaca ringkasan booking v1 (legacy)
+      deprecated: true
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Ringkasan booking v1
+          headers:
+            Sunset:
+              $ref: "#/components/headers/SunsetHeader"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+        "401":
+          $ref: "#/components/responses/UnauthorizedV1"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedV1"
+
+  /v1/bookings/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      tags: [Bookings v1 (Deprecated)]
+      summary: Membaca detail booking v1 (legacy)
+      deprecated: true
+      responses:
+        "200":
+          description: Detail booking v1
+          headers:
+            Sunset:
+              $ref: "#/components/headers/SunsetHeader"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingV1"
+        "400":
+          $ref: "#/components/responses/BadRequestV1"
+        "401":
+          $ref: "#/components/responses/UnauthorizedV1"
+        "404":
+          $ref: "#/components/responses/NotFoundV1"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedV1"
+    put:
+      tags: [Bookings v1 (Deprecated)]
+      summary: Memperbarui booking v1 (legacy)
+      deprecated: true
+      security:
+        - ApiKeyAuth: []
+          BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BookingV1Input"
+      responses:
+        "200":
+          description: Booking v1 berhasil diperbarui
+          headers:
+            Sunset:
+              $ref: "#/components/headers/SunsetHeader"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingV1"
+        "400":
+          $ref: "#/components/responses/BadRequestV1"
+        "401":
+          $ref: "#/components/responses/UnauthorizedV1"
+        "404":
+          $ref: "#/components/responses/NotFoundV1"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedV1"
+    delete:
+      tags: [Bookings v1 (Deprecated)]
+      summary: Menghapus booking v1 (legacy, khusus admin)
+      deprecated: true
+      security:
+        - ApiKeyAuth: []
+          BearerAuth: []
+      responses:
+        "204":
+          description: Booking berhasil dihapus
+          headers:
+            Sunset:
+              $ref: "#/components/headers/SunsetHeader"
+        "400":
+          $ref: "#/components/responses/BadRequestV1"
+        "401":
+          $ref: "#/components/responses/UnauthorizedV1"
+        "403":
+          $ref: "#/components/responses/ForbiddenV1"
+        "404":
+          $ref: "#/components/responses/NotFoundV1"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedV1"
+
+  /v1/holidays:
+    get:
+      tags: [Bookings v1 (Deprecated)]
+      summary: Mengambil kalender hari libur v1 (legacy)
+      deprecated: true
+      parameters:
+        - name: year
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Kalender hari libur
+          headers:
+            Sunset:
+              $ref: "#/components/headers/SunsetHeader"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HolidayCalendar"
+        "400":
+          $ref: "#/components/responses/BadRequestV1"
+        "401":
+          $ref: "#/components/responses/UnauthorizedV1"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedV1"
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: x-api-key
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  headers:
+    SunsetHeader:
+      description: Tanggal penghentian layanan API versi v1
+      schema:
+        type: string
+        example: "Wed, 30 Jun 2027 00:00:00 GMT"
+
+  schemas:
+    Package:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 2
+        name:
+          type: string
+          example: Wedding
+
+    HolidayInfo:
+      type: object
+      properties:
+        date:
+          type: string
+          nullable: true
+        hari_libur:
+          type: boolean
+          nullable: true
+        nama_hari_libur:
+          type: string
+          nullable: true
+        jenis_hari_libur:
+          type: string
+          nullable: true
+        keterangan:
+          type: string
+        sumber:
+          type: string
+        status_data:
+          type: string
+          enum: [live, stale_cache, fallback]
+
+    WeatherSlot:
+      type: object
+      properties:
+        local_datetime:
+          type: string
+          nullable: true
+        utc_datetime:
+          type: string
+          nullable: true
+        temperature_c:
+          type: number
+          nullable: true
+        humidity_pct:
+          type: number
+          nullable: true
+        weather_desc:
+          type: string
+          nullable: true
+        weather_desc_en:
+          type: string
+          nullable: true
+        wind_speed_kmh:
+          type: number
+          nullable: true
+        wind_direction:
+          type: string
+          nullable: true
+
+    WeatherInfo:
+      type: object
+      properties:
+        status_data:
+          type: string
+          enum: [live, stale_cache, fallback, out_of_range]
+        adm4:
+          type: string
+          example: "72.71.08.1002"
+        timezone:
+          type: string
+          example: Asia/Makassar
+        lokasi:
+          type: object
+        cuaca:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/WeatherSlot"
+        slots:
+          type: array
+          items:
+            $ref: "#/components/schemas/WeatherSlot"
+        sumber:
+          type: string
+          example: "Sumber: BMKG (Badan Meteorologi, Klimatologi, dan Geofisika)"
+        keterangan:
+          type: string
+
+    BookingV2:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 1
+        customerName:
+          type: string
+          example: Nama Pelanggan
+        eventDate:
+          type: string
+          example: "2026-12-06"
+        packageId:
+          type: integer
+          example: 2
+        package:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/Package"
+        participantCount:
+          type: integer
+          example: 4
+        status:
+          type: string
+          enum: [menunggu, dikonfirmasi, selesai, dibatalkan]
+        holidayInfo:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/HolidayInfo"
+        weatherInfo:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/WeatherInfo"
+
+    BookingV2Summary:
+      type: object
+      properties:
+        id:
+          type: integer
+        customerName:
+          type: string
+        eventDate:
+          type: string
+        packageId:
+          type: integer
+        package:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/Package"
+        status:
+          type: string
+        holidayInfo:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/HolidayInfo"
+        weatherInfo:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/WeatherInfo"
+
+    BookingV2Input:
+      type: object
+      required: [customerName, eventDate, packageId, participantCount, status]
+      properties:
+        customerName:
+          type: string
+          example: Nadia Palu
+        eventDate:
+          type: string
+          example: "2026-12-06"
+        packageId:
+          type: integer
+          example: 2
+        participantCount:
+          type: integer
+          minimum: 1
+          example: 4
+        status:
+          type: string
+          enum: [menunggu, dikonfirmasi, selesai, dibatalkan]
+          example: menunggu
+
+    BookingV1:
+      type: object
+      properties:
+        id:
+          type: integer
+        nama_pelanggan:
+          type: string
+        tanggal_booking:
+          type: string
+        paket:
+          type: string
+        jumlah_orang:
+          type: integer
+        status:
+          type: string
+        informasi_tanggal:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/HolidayInfo"
+
+    BookingV1Input:
+      type: object
+      required: [nama_pelanggan, tanggal_booking, paket, jumlah_orang, status]
+      properties:
+        nama_pelanggan:
+          type: string
+          example: Nadia Palu
+        tanggal_booking:
+          type: string
+          example: "2026-12-06"
+        paket:
+          type: string
+          enum: [Prewedding, Wedding, Graduation, Family]
+          example: Wedding
+        jumlah_orang:
+          type: integer
+          minimum: 1
+          example: 4
+        status:
+          type: string
+          enum: [menunggu, dikonfirmasi, selesai, dibatalkan]
+          example: menunggu
+
+    HolidayCalendar:
+      type: object
+      properties:
+        year:
+          type: integer
+        source:
+          type: string
+        total:
+          type: integer
+        source_url:
+          type: string
+          nullable: true
+        status_data:
+          type: string
+          enum: [live, stale_cache, fallback]
+        holidays:
+          type: array
+          items:
+            type: object
+            properties:
+              date:
+                type: string
+              name:
+                type: string
+              type:
+                type: string
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          example: staff
+        password:
+          type: string
+          example: PASSWORD_LOKAL
+
+    LoginResponse:
+      type: object
+      properties:
+        token:
+          type: string
+        tokenType:
+          type: string
+          example: Bearer
+        expiresIn:
+          type: integer
+          example: 3600
+
+    MeResponse:
+      type: object
+      properties:
+        id:
+          type: integer
+        username:
+          type: string
+        role:
+          type: string
+          enum: [admin, staff]
+        expiresIn:
+          type: integer
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+
+  responses:
+    BadRequest:
+      description: Input atau parameter tidak valid
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: API key atau Bearer token tidak ada atau tidak sah
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Pengguna terautentikasi tetapi role tidak memiliki izin
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Resource tidak ditemukan
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    MethodNotAllowed:
+      description: Method HTTP tidak didukung pada endpoint ini
+      headers:
+        Allow:
+          description: Daftar method HTTP yang diizinkan
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyRequests:
+      description: Terlalu banyak percobaan login gagal (lockout 60 detik)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BadRequestV1:
+      description: Input atau parameter tidak valid (v1)
+      headers:
+        Sunset:
+          $ref: "#/components/headers/SunsetHeader"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UnauthorizedV1:
+      description: API key atau Bearer token tidak ada atau tidak sah (v1)
+      headers:
+        Sunset:
+          $ref: "#/components/headers/SunsetHeader"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ForbiddenV1:
+      description: Role tidak memiliki izin (v1)
+      headers:
+        Sunset:
+          $ref: "#/components/headers/SunsetHeader"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFoundV1:
+      description: Resource tidak ditemukan (v1)
+      headers:
+        Sunset:
+          $ref: "#/components/headers/SunsetHeader"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    MethodNotAllowedV1:
+      description: Method HTTP tidak didukung (v1)
+      headers:
+        Sunset:
+          $ref: "#/components/headers/SunsetHeader"
+        Allow:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
