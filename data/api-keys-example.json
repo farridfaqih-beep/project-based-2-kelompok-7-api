@@ -1,0 +1,10 @@
+[
+  {
+    "client": "BookingAPI Client Console",
+    "key": "GANTI_DENGAN_API_KEY_CLIENT_CONSOLE"
+  },
+  {
+    "client": "BookingAPI Postman",
+    "key": "GANTI_DENGAN_API_KEY_POSTMAN"
+  }
+]
