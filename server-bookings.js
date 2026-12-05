@@ -10,6 +10,7 @@ const fs = require('fs/promises');
 const fsSync = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { buildSchema, graphql } = require('graphql');
 
 const DATA_FILE = path.join(__dirname, 'data', 'bookings.json');
 const PACKAGES_FILE = path.join(__dirname, 'data', 'packages.json');
@@ -18,6 +19,11 @@ const ENV_FILE = path.join(__dirname, '.env');
 
 const V1_SUNSET = 'Wed, 30 Jun 2027 00:00:00 GMT';
 const VALID_STATUSES = ['menunggu', 'dikonfirmasi', 'selesai', 'dibatalkan'];
+const BMKG_ATTRIBUTION = 'Sumber: BMKG (Badan Meteorologi, Klimatologi, dan Geofisika)';
+const REFNUSA_ATTRIBUTION = 'Refnusa API (https://refnusa.dev/)';
+
+const REFNUSA_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const BMKG_CACHE_TTL_MS = 30 * 60 * 1000;
 const LOCKOUT_MAX_ATTEMPTS = 3;
 const LOCKOUT_DURATION_MS = 60 * 1000;
 
@@ -44,6 +50,8 @@ const PORT = Number(process.env.PORT || 4000);
 const API_KEY = process.env.API_KEY;
 const TOKEN_SECRET = process.env.TOKEN_SECRET;
 const TOKEN_TTL_SECONDS = Number(process.env.TOKEN_TTL_SECONDS || 3600);
+const BMKG_ADM4_CODE = process.env.BMKG_ADM4_CODE || '72.71.08.1002';
+const BMKG_LOCATION_NAME = process.env.BMKG_LOCATION_NAME || 'Tondo, Mantikulore, Kota Palu, Sulawesi Tengah';
 
 if (!API_KEY || !TOKEN_SECRET) {
   console.error('API_KEY dan TOKEN_SECRET wajib diatur pada .env. Jalankan: node --env-file=.env server-bookings.js');
@@ -120,9 +128,10 @@ function kirimError(res, status, pesan) {
   kirimJSON(res, status, { error: pesan });
 }
 
-function buatError(statusCode, pesan) {
+function buatError(statusCode, pesan, extensions) {
   const err = new Error(pesan);
   err.statusCode = statusCode;
+  if (extensions) err.extensions = extensions;
   return err;
 }
 
@@ -144,9 +153,7 @@ function bacaBody(req) {
 
 // ---------- VALIDASI ----------
 function isValidDateString(tanggalStr) {
-  if (typeof tanggalStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(tanggalStr)) {
-    return false;
-  }
+  if (typeof tanggalStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(tanggalStr)) return false;
   const tanggal = new Date(`${tanggalStr}T00:00:00Z`);
   return !Number.isNaN(tanggal.getTime()) && tanggal.toISOString().slice(0, 10) === tanggalStr;
 }
@@ -202,9 +209,7 @@ function validasiV2(input, packages) {
     return { error: 'Field packageId harus berupa bilangan bulat positif' };
   }
   const pkg = packages.find((p) => p.id === packageId);
-  if (!pkg) {
-    return { error: `Package dengan id ${packageId} tidak ditemukan` };
-  }
+  if (!pkg) return { error: `Package dengan id ${packageId} tidak ditemukan` };
   if (!Number.isInteger(input.participantCount) || input.participantCount < 1) {
     return { error: 'Field participantCount harus berupa bilangan bulat minimal 1' };
   }
@@ -268,29 +273,27 @@ function buatToken(user) {
 function bacaToken(token) {
   const bagian = token.split('.');
   if (bagian.length !== 3) {
-    throw buatError(401, 'Format token tidak valid');
+    throw buatError(401, 'Format token tidak valid', { code: 'UNAUTHENTICATED', httpStatus: 401 });
   }
   const [header, payload, ttd] = bagian;
   if (!samaAman(ttd, tandaTangan(`${header}.${payload}`))) {
-    throw buatError(401, 'Tanda tangan token tidak cocok');
+    throw buatError(401, 'Tanda tangan token tidak cocok', { code: 'UNAUTHENTICATED', httpStatus: 401 });
   }
   let isi;
   try {
     isi = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
   } catch {
-    throw buatError(401, 'Payload token tidak valid');
+    throw buatError(401, 'Payload token tidak valid', { code: 'UNAUTHENTICATED', httpStatus: 401 });
   }
   if (typeof isi.exp !== 'number' || isi.exp < Math.floor(Date.now() / 1000)) {
-    throw buatError(401, 'Token sudah kedaluwarsa, silakan login kembali');
+    throw buatError(401, 'Token sudah kedaluwarsa, silakan login kembali', { code: 'UNAUTHENTICATED', httpStatus: 401 });
   }
   return isi;
 }
 
 function bacaPengguna(req) {
   const nilai = req.headers['authorization'];
-  if (!nilai || !nilai.startsWith('Bearer ')) {
-    return null;
-  }
+  if (!nilai || !nilai.startsWith('Bearer ')) return null;
   return bacaToken(nilai.slice(7).trim());
 }
 
@@ -332,7 +335,10 @@ function periksaApiKey(req) {
 
 function wajibLogin(pengguna) {
   if (!pengguna) {
-    throw buatError(401, 'Anda belum login. Kirim token melalui header Authorization');
+    throw buatError(401, 'Anda belum login. Kirim token melalui header Authorization', {
+      code: 'UNAUTHENTICATED',
+      httpStatus: 401
+    });
   }
   return pengguna;
 }
@@ -340,7 +346,10 @@ function wajibLogin(pengguna) {
 function wajibRole(pengguna, roleYangBoleh) {
   wajibLogin(pengguna);
   if (!roleYangBoleh.includes(pengguna.role)) {
-    throw buatError(403, `Role ${pengguna.role} tidak berhak melakukan tindakan ini`);
+    throw buatError(403, `Role ${pengguna.role} tidak berhak melakukan tindakan ini`, {
+      code: 'FORBIDDEN',
+      httpStatus: 403
+    });
   }
   return pengguna;
 }
@@ -354,9 +363,8 @@ async function tanganiLogin(req, res) {
   const lengkap = input !== null
     && typeof input.username === 'string' && input.username.trim() !== ''
     && typeof input.password === 'string' && input.password !== '';
-  if (!lengkap) {
-    return kirimError(res, 400, 'Body harus memuat username dan password');
-  }
+  if (!lengkap) return kirimError(res, 400, 'Body harus memuat username dan password');
+
   const username = input.username.trim();
   periksaLockout(username);
   const users = await bacaUsers();
@@ -388,53 +396,210 @@ async function tanganiMe(req, res) {
   });
 }
 
-// ---------- REFNUSA (SEMENTARA DARI PBL 1) ----------
+// ---------- REFNUSA ----------
+const refnusaDateCache = new Map();
+const refnusaYearCache = new Map();
+
 async function cekHariLibur(tanggal) {
+  const now = Date.now();
+  const cached = refnusaDateCache.get(tanggal);
+  if (cached && now - cached.fetchedAt < REFNUSA_CACHE_TTL_MS) {
+    return { ...cached.value, status_data: 'live' };
+  }
   try {
-    const response = await fetch(`https://refnusa.dev/v1/holidays/${tanggal}`, {
+    const response = await fetch(`https://refnusa.dev/v1/holidays/${encodeURIComponent(tanggal)}`, {
       signal: AbortSignal.timeout(8000)
     });
-    if (!response.ok) return null;
+    if (!response.ok) throw new Error(`Refnusa HTTP ${response.status}`);
     const hasil = await response.json();
-    if (typeof hasil.is_holiday !== 'boolean') return null;
-    return {
+    if (!hasil || typeof hasil.is_holiday !== 'boolean') throw new Error('Format respons Refnusa tidak valid');
+    const nilai = {
       hari_libur: hasil.is_holiday,
       nama_hari_libur: hasil.name || 'Tidak ada',
       jenis_hari_libur: hasil.type || 'hari_biasa',
       keterangan: hasil.is_holiday
         ? `Tanggal acara bertepatan dengan ${hasil.name || 'hari libur'}.`
-        : 'Tanggal acara bukan hari libur yang tercatat di Refnusa.'
+        : 'Tanggal acara bukan hari libur yang tercatat di Refnusa.',
+      sumber: REFNUSA_ATTRIBUTION
     };
+    refnusaDateCache.set(tanggal, { value: nilai, fetchedAt: now });
+    return { ...nilai, status_data: 'live' };
   } catch {
-    return null;
+    if (cached) return { ...cached.value, status_data: 'stale_cache' };
+    return {
+      hari_libur: null,
+      nama_hari_libur: null,
+      jenis_hari_libur: null,
+      keterangan: 'Informasi hari libur sedang tidak tersedia (fallback).',
+      sumber: REFNUSA_ATTRIBUTION,
+      status_data: 'fallback'
+    };
   }
 }
 
-async function kalenderHariLibur(req, res, url) {
-  if (req.method !== 'GET') {
-    res.setHeader('Allow', 'GET');
-    return kirimError(res, 405, 'Method tidak didukung');
-  }
-  const tahun = Number(url.searchParams.get('year') || new Date().getFullYear());
-  if (!Number.isInteger(tahun) || tahun < 2000 || tahun > 2100) {
-    return kirimError(res, 400, 'Tahun kalender tidak valid');
+async function ambilKalenderTahun(tahun) {
+  const now = Date.now();
+  const cached = refnusaYearCache.get(tahun);
+  if (cached && now - cached.fetchedAt < REFNUSA_CACHE_TTL_MS) {
+    return { ...cached.value, status_data: 'live' };
   }
   try {
-    const response = await fetch(`https://refnusa.dev/v1/holidays?year=${tahun}`, {
+    const response = await fetch(`https://refnusa.dev/v1/holidays?year=${encodeURIComponent(tahun)}`, {
       signal: AbortSignal.timeout(8000)
     });
-    if (!response.ok) return kirimError(res, 502, 'Gagal mengambil kalender hari libur');
+    if (!response.ok) throw new Error(`Refnusa HTTP ${response.status}`);
     const hasil = await response.json();
-    return kirimJSON(res, 200, {
+    if (!hasil || !Array.isArray(hasil.holidays)) throw new Error('Format respons Refnusa tidak valid');
+    const nilai = {
       year: hasil.year || tahun,
-      source: 'Refnusa API',
-      total: Array.isArray(hasil.holidays) ? hasil.holidays.length : 0,
+      source: REFNUSA_ATTRIBUTION,
+      total: hasil.holidays.length,
       source_url: hasil.source_url || null,
-      holidays: hasil.holidays || []
-    });
+      holidays: hasil.holidays
+    };
+    refnusaYearCache.set(tahun, { value: nilai, fetchedAt: now });
+    return { ...nilai, status_data: 'live' };
   } catch {
-    return kirimError(res, 502, 'Tidak dapat menghubungi Refnusa API');
+    if (cached) return { ...cached.value, status_data: 'stale_cache' };
+    return {
+      year: tahun,
+      source: REFNUSA_ATTRIBUTION,
+      total: 0,
+      source_url: null,
+      holidays: [],
+      status_data: 'fallback',
+      keterangan: 'Kalender hari libur sedang tidak tersedia (fallback).'
+    };
   }
+}
+
+// ---------- BMKG ----------
+const bmkgCache = new Map();
+
+function ratakanSlotBMKG(json) {
+  const lokasi = json.lokasi || (Array.isArray(json.data) && json.data[0]?.lokasi) || null;
+  const slots = [];
+  if (Array.isArray(json.data)) {
+    for (const item of json.data) {
+      if (!item || !Array.isArray(item.cuaca)) continue;
+      for (const kelompokHari of item.cuaca) {
+        if (!Array.isArray(kelompokHari)) continue;
+        for (const slot of kelompokHari) {
+          if (slot && typeof slot === 'object') slots.push(slot);
+        }
+      }
+    }
+  }
+  return { lokasi, slots };
+}
+
+function formatSlotCuaca(slot) {
+  return {
+    local_datetime: slot.local_datetime || null,
+    utc_datetime: slot.utc_datetime || null,
+    temperature_c: slot.t ?? null,
+    humidity_pct: slot.hu ?? null,
+    weather_desc: slot.weather_desc || null,
+    weather_desc_en: slot.weather_desc_en || null,
+    wind_speed_kmh: slot.ws ?? null,
+    wind_direction: slot.wd || null,
+    cloud_cover_pct: slot.tcc ?? null,
+    precipitation_mm: slot.tp ?? null,
+    visibility_text: slot.vs_text || null,
+    image: slot.image || null
+  };
+}
+
+async function ambilDataBMKG(adm4 = BMKG_ADM4_CODE) {
+  const kode = String(adm4 || BMKG_ADM4_CODE).trim();
+  const now = Date.now();
+  const cached = bmkgCache.get(kode);
+  if (cached && now - cached.fetchedAt < BMKG_CACHE_TTL_MS) {
+    return { ...cached.value, status_data: 'live' };
+  }
+  try {
+    const response = await fetch(
+      `https://api.bmkg.go.id/publik/prakiraan-cuaca?adm4=${encodeURIComponent(kode)}`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+    if (!response.ok) throw new Error(`BMKG HTTP ${response.status}`);
+    const json = await response.json();
+    if (!json || !Array.isArray(json.data) || json.data.length === 0) {
+      throw new Error('Struktur JSON BMKG tidak valid');
+    }
+    const { lokasi, slots } = ratakanSlotBMKG(json);
+    const nilai = {
+      adm4: lokasi?.adm4 || kode,
+      lokasi: lokasi
+        ? {
+            adm4: lokasi.adm4 || kode,
+            provinsi: lokasi.provinsi || null,
+            kotkab: lokasi.kotkab || null,
+            kecamatan: lokasi.kecamatan || null,
+            desa: lokasi.desa || null,
+            lon: lokasi.lon ?? null,
+            lat: lokasi.lat ?? null,
+            timezone: lokasi.timezone || 'Asia/Makassar'
+          }
+        : { adm4: kode, label: BMKG_LOCATION_NAME, timezone: 'Asia/Makassar' },
+      timezone: lokasi?.timezone || 'Asia/Makassar',
+      slots: slots.map(formatSlotCuaca),
+      sumber: BMKG_ATTRIBUTION
+    };
+    bmkgCache.set(kode, { value: nilai, fetchedAt: now });
+    return { ...nilai, status_data: 'live' };
+  } catch {
+    if (cached) return { ...cached.value, status_data: 'stale_cache' };
+    return {
+      adm4: kode,
+      lokasi: { adm4: kode, label: BMKG_LOCATION_NAME, timezone: 'Asia/Makassar' },
+      timezone: 'Asia/Makassar',
+      slots: [],
+      sumber: BMKG_ATTRIBUTION,
+      status_data: 'fallback'
+    };
+  }
+}
+
+async function ambilPrakiraanCuacaUntukTanggal(eventDate, adm4 = BMKG_ADM4_CODE) {
+  const data = await ambilDataBMKG(adm4);
+  if (data.status_data === 'fallback') {
+    return {
+      status_data: 'fallback',
+      adm4: data.adm4,
+      timezone: data.timezone,
+      lokasi: data.lokasi,
+      cuaca: null,
+      slots: [],
+      sumber: BMKG_ATTRIBUTION,
+      keterangan: 'Prakiraan cuaca BMKG sedang tidak tersedia (fallback).'
+    };
+  }
+  const slotCocok = data.slots.filter(
+    (s) => typeof s.local_datetime === 'string' && s.local_datetime.slice(0, 10) === eventDate
+  );
+  if (slotCocok.length === 0) {
+    return {
+      status_data: 'out_of_range',
+      adm4: data.adm4,
+      timezone: data.timezone,
+      lokasi: data.lokasi,
+      cuaca: null,
+      slots: [],
+      sumber: BMKG_ATTRIBUTION,
+      keterangan: `Tanggal ${eventDate} berada di luar jendela prakiraan BMKG (~3 hari).`
+    };
+  }
+  return {
+    status_data: data.status_data,
+    adm4: data.adm4,
+    timezone: data.timezone,
+    lokasi: data.lokasi,
+    cuaca: slotCocok[0],
+    slots: slotCocok,
+    sumber: BMKG_ATTRIBUTION,
+    keterangan: `Prakiraan cuaca tersedia untuk tanggal ${eventDate} (${data.timezone}).`
+  };
 }
 
 // ---------- BOOKING DAN PACKAGE ----------
@@ -481,10 +646,39 @@ function keBentukV2(record, packages, sertakanObjekPackage = true) {
   return hasil;
 }
 
+async function ambilIntegrasiUntukTanggal(eventDate) {
+  const [liburRes, cuacaRes] = await Promise.allSettled([
+    cekHariLibur(eventDate),
+    ambilPrakiraanCuacaUntukTanggal(eventDate, BMKG_ADM4_CODE)
+  ]);
+  const holidayInfo = liburRes.status === 'fulfilled'
+    ? liburRes.value
+    : {
+        hari_libur: null,
+        nama_hari_libur: null,
+        jenis_hari_libur: null,
+        keterangan: 'Informasi hari libur sedang tidak tersedia (fallback).',
+        sumber: REFNUSA_ATTRIBUTION,
+        status_data: 'fallback'
+      };
+  const weatherInfo = cuacaRes.status === 'fulfilled'
+    ? cuacaRes.value
+    : {
+        status_data: 'fallback',
+        adm4: BMKG_ADM4_CODE,
+        timezone: 'Asia/Makassar',
+        cuaca: null,
+        slots: [],
+        sumber: BMKG_ATTRIBUTION,
+        keterangan: 'Prakiraan cuaca BMKG sedang tidak tersedia (fallback).'
+      };
+  return { holidayInfo, weatherInfo };
+}
+
 async function buatBookingBersama(dataValid) {
   const [data, packages] = await Promise.all([bacaData(), bacaPackages()]);
   const id = buatIdBookingBaru(data);
-  const holidayInfo = await cekHariLibur(dataValid.eventDate);
+  const { holidayInfo, weatherInfo } = await ambilIntegrasiUntukTanggal(dataValid.eventDate);
   const recordBaru = {
     id,
     nama_pelanggan: dataValid.customerName,
@@ -494,7 +688,7 @@ async function buatBookingBersama(dataValid) {
     jumlah_orang: dataValid.participantCount,
     status: dataValid.status,
     informasi_tanggal: holidayInfo,
-    informasi_cuaca: null
+    informasi_cuaca: weatherInfo
   };
   data.push(recordBaru);
   await simpanData(data);
@@ -505,7 +699,7 @@ async function ubahBookingBersama(id, dataValid) {
   const [data, packages] = await Promise.all([bacaData(), bacaPackages()]);
   const index = data.findIndex((b) => b.id === id);
   if (index === -1) throw buatError(404, `Booking dengan id ${id} tidak ditemukan`);
-  const holidayInfo = await cekHariLibur(dataValid.eventDate);
+  const { holidayInfo, weatherInfo } = await ambilIntegrasiUntukTanggal(dataValid.eventDate);
   data[index] = {
     id,
     nama_pelanggan: dataValid.customerName,
@@ -515,7 +709,7 @@ async function ubahBookingBersama(id, dataValid) {
     jumlah_orang: dataValid.participantCount,
     status: dataValid.status,
     informasi_tanggal: holidayInfo,
-    informasi_cuaca: null
+    informasi_cuaca: weatherInfo
   };
   await simpanData(data);
   return { record: data[index], packages };
@@ -533,7 +727,15 @@ async function hapusBookingBersama(id) {
 // ---------- REST V1 ----------
 async function tanganiRestV1(req, res, url, alamat) {
   if (alamat[0] === 'holidays' && alamat.length === 1) {
-    return kalenderHariLibur(req, res, url);
+    if (req.method !== 'GET') {
+      res.setHeader('Allow', 'GET');
+      return kirimError(res, 405, `Method ${req.method} tidak didukung pada endpoint ini`);
+    }
+    const tahun = Number(url.searchParams.get('year') || new Date().getFullYear());
+    if (!Number.isInteger(tahun) || tahun < 2000 || tahun > 2100) {
+      return kirimError(res, 400, 'Tahun kalender tidak valid');
+    }
+    return kirimJSON(res, 200, await ambilKalenderTahun(tahun));
   }
   if (alamat[0] !== 'bookings' || alamat.length > 2) {
     return kirimError(res, 404, 'Endpoint tidak ditemukan');
@@ -623,6 +825,39 @@ async function tanganiRestV2(req, res, url, alamat) {
     if (!pkg) return kirimError(res, 404, `Package dengan id ${pkgId} tidak ditemukan`);
     return kirimJSON(res, 200, pkg);
   }
+  if (alamat[0] === 'holidays' && alamat.length <= 2) {
+    if (req.method !== 'GET') {
+      res.setHeader('Allow', 'GET');
+      return kirimError(res, 405, `Method ${req.method} tidak didukung pada endpoint ini`);
+    }
+    if (alamat.length === 1) {
+      const tahun = Number(url.searchParams.get('year') || new Date().getFullYear());
+      if (!Number.isInteger(tahun) || tahun < 2000 || tahun > 2100) {
+        return kirimError(res, 400, 'Parameter year harus berupa tahun valid (2000-2100)');
+      }
+      return kirimJSON(res, 200, await ambilKalenderTahun(tahun));
+    }
+    const dateParam = alamat[1];
+    if (!isValidDateString(dateParam)) {
+      return kirimError(res, 400, 'Tanggal harus menggunakan format YYYY-MM-DD yang valid');
+    }
+    return kirimJSON(res, 200, { date: dateParam, ...(await cekHariLibur(dateParam)) });
+  }
+  if (alamat[0] === 'weather' && alamat.length === 1) {
+    if (req.method !== 'GET') {
+      res.setHeader('Allow', 'GET');
+      return kirimError(res, 405, `Method ${req.method} tidak didukung pada endpoint ini`);
+    }
+    const adm4 = url.searchParams.get('adm4') || BMKG_ADM4_CODE;
+    const date = url.searchParams.get('date');
+    if (date) {
+      if (!isValidDateString(date)) {
+        return kirimError(res, 400, 'Parameter date harus menggunakan format YYYY-MM-DD yang valid');
+      }
+      return kirimJSON(res, 200, await ambilPrakiraanCuacaUntukTanggal(date, adm4));
+    }
+    return kirimJSON(res, 200, await ambilDataBMKG(adm4));
+  }
   if (alamat[0] !== 'bookings' || alamat.length > 2) {
     return kirimError(res, 404, 'Endpoint tidak ditemukan');
   }
@@ -706,6 +941,166 @@ async function tanganiRestV2(req, res, url, alamat) {
   return kirimError(res, 405, `Method ${req.method} tidak didukung pada endpoint ini`);
 }
 
+// ---------- GRAPHQL SCHEMA ----------
+const schema = buildSchema(`
+  type Package { id: ID! name: String! }
+  type HolidayInfo {
+    hari_libur: Boolean nama_hari_libur: String jenis_hari_libur: String
+    keterangan: String sumber: String status_data: String
+  }
+  type WeatherSlot {
+    local_datetime: String utc_datetime: String temperature_c: Float
+    humidity_pct: Float weather_desc: String weather_desc_en: String
+    wind_speed_kmh: Float wind_direction: String
+  }
+  type WeatherLocation {
+    adm4: String provinsi: String kotkab: String kecamatan: String desa: String timezone: String
+  }
+  type WeatherInfo {
+    status_data: String! adm4: String timezone: String lokasi: WeatherLocation
+    cuaca: WeatherSlot slots: [WeatherSlot] sumber: String keterangan: String
+  }
+  type HolidayEntry { date: String name: String type: String }
+  type HolidayCalendar {
+    year: Int! source: String! total: Int! status_data: String! holidays: [HolidayEntry]
+  }
+  type Booking {
+    id: ID! customerName: String! eventDate: String! packageId: Int
+    package: Package participantCount: Int! status: String!
+    holidayInfo: HolidayInfo weatherInfo: WeatherInfo
+  }
+  input BookingInput {
+    customerName: String! eventDate: String! packageId: Int! participantCount: Int! status: String!
+  }
+  type Query {
+    bookings(status: String, packageId: Int): [Booking]
+    booking(id: ID!): Booking
+    packages: [Package]
+    package(id: ID!): Package
+    holidays(year: Int): HolidayCalendar
+    weather(adm4: String, date: String): WeatherInfo
+  }
+  type Mutation {
+    createBooking(input: BookingInput!): Booking
+    updateBooking(id: ID!, input: BookingInput!): Booking
+    deleteBooking(id: ID!): Boolean
+  }
+`);
+
+// ---------- GRAPHQL RESOLVERS ----------
+function lengkapiBookingGraphQL(record, packages) {
+  const v2 = keBentukV2(record, packages, false);
+  return {
+    ...v2,
+    package: async () => {
+      const pkgs = await bacaPackages();
+      return pkgs.find((p) => p.id === v2.packageId) || null;
+    }
+  };
+}
+
+function periksaAuthGraphQL(context, roles) {
+  if (context.authError) throw context.authError;
+  return wajibRole(context.pengguna, roles);
+}
+
+const resolver = {
+  bookings: async (args) => {
+    const [data, packages] = await Promise.all([bacaData(), bacaPackages()]);
+    let hasil = data.map((b) => lengkapiBookingGraphQL(b, packages));
+    if (args.status) hasil = hasil.filter((b) => b.status === args.status);
+    if (args.packageId !== undefined && args.packageId !== null) {
+      hasil = hasil.filter((b) => b.packageId === args.packageId);
+    }
+    return hasil;
+  },
+  booking: async (args) => {
+    const id = Number(args.id);
+    const [data, packages] = await Promise.all([bacaData(), bacaPackages()]);
+    const item = data.find((b) => b.id === id);
+    if (!item) {
+      throw buatError(404, `Booking dengan id ${args.id} tidak ditemukan`, { code: 'NOT_FOUND', httpStatus: 404 });
+    }
+    return lengkapiBookingGraphQL(item, packages);
+  },
+  packages: async () => bacaPackages(),
+  package: async (args) => {
+    const id = Number(args.id);
+    const packages = await bacaPackages();
+    const pkg = packages.find((p) => p.id === id);
+    if (!pkg) {
+      throw buatError(404, `Package dengan id ${args.id} tidak ditemukan`, { code: 'NOT_FOUND', httpStatus: 404 });
+    }
+    return pkg;
+  },
+  holidays: async (args) => ambilKalenderTahun(args.year || new Date().getFullYear()),
+  weather: async (args) => {
+    const adm4 = args.adm4 || BMKG_ADM4_CODE;
+    if (args.date) {
+      if (!isValidDateString(args.date)) {
+        throw buatError(400, 'Format date harus YYYY-MM-DD', { code: 'BAD_USER_INPUT', httpStatus: 400 });
+      }
+      return ambilPrakiraanCuacaUntukTanggal(args.date, adm4);
+    }
+    return ambilDataBMKG(adm4);
+  },
+  createBooking: async (args, context) => {
+    periksaAuthGraphQL(context, ['admin', 'staff']);
+    const packages = await bacaPackages();
+    const { error, data: dataValid } = validasiV2(args.input, packages);
+    if (error) throw buatError(400, error, { code: 'BAD_USER_INPUT', httpStatus: 400 });
+    const { record, packages: pkgs } = await buatBookingBersama(dataValid);
+    return lengkapiBookingGraphQL(record, pkgs);
+  },
+  updateBooking: async (args, context) => {
+    periksaAuthGraphQL(context, ['admin', 'staff']);
+    const id = Number(args.id);
+    if (!Number.isInteger(id) || id < 1) {
+      throw buatError(400, 'ID harus berupa bilangan bulat positif', { code: 'BAD_USER_INPUT', httpStatus: 400 });
+    }
+    const packages = await bacaPackages();
+    const { error, data: dataValid } = validasiV2(args.input, packages);
+    if (error) throw buatError(400, error, { code: 'BAD_USER_INPUT', httpStatus: 400 });
+    const { record, packages: pkgs } = await ubahBookingBersama(id, dataValid);
+    return lengkapiBookingGraphQL(record, pkgs);
+  },
+  deleteBooking: async (args, context) => {
+    periksaAuthGraphQL(context, ['admin']);
+    const id = Number(args.id);
+    if (!Number.isInteger(id) || id < 1) {
+      throw buatError(400, 'ID harus berupa bilangan bulat positif', { code: 'BAD_USER_INPUT', httpStatus: 400 });
+    }
+    return hapusBookingBersama(id);
+  }
+};
+
+// ---------- GRAPHQL HANDLER ----------
+async function tanganiGraphQL(req, res) {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    return kirimError(res, 405, 'Endpoint /graphql hanya menerima method POST');
+  }
+  let pengguna = null;
+  let authError = null;
+  try {
+    pengguna = bacaPengguna(req);
+  } catch (err) {
+    authError = err;
+  }
+  const body = await bacaBody(req);
+  if (body === null || typeof body.query !== 'string') {
+    return kirimError(res, 400, 'Body harus berupa JSON yang memiliki field query');
+  }
+  const hasil = await graphql({
+    schema,
+    source: body.query,
+    rootValue: resolver,
+    contextValue: { pengguna, authError },
+    variableValues: body.variables || undefined
+  });
+  return kirimJSON(res, 200, hasil);
+}
+
 // ---------- MAIN ROUTER ----------
 async function router(req, res) {
   const url = new URL(req.url, 'http://localhost');
@@ -717,12 +1112,9 @@ async function router(req, res) {
 
   periksaApiKey(req);
 
-  if (segmen[0] === 'login' && segmen.length === 1) {
-    return tanganiLogin(req, res);
-  }
-  if (segmen[0] === 'me' && segmen.length === 1) {
-    return tanganiMe(req, res);
-  }
+  if (segmen[0] === 'login' && segmen.length === 1) return tanganiLogin(req, res);
+  if (segmen[0] === 'me' && segmen.length === 1) return tanganiMe(req, res);
+  if (segmen[0] === 'graphql' && segmen.length === 1) return tanganiGraphQL(req, res);
 
   const versi = segmen[0];
   if (versi !== 'v1' && versi !== 'v2') {
@@ -730,9 +1122,7 @@ async function router(req, res) {
   }
 
   const alamat = segmen.slice(1);
-  if (versi === 'v1') {
-    return tanganiRestV1(req, res, url, alamat);
-  }
+  if (versi === 'v1') return tanganiRestV1(req, res, url, alamat);
   return tanganiRestV2(req, res, url, alamat);
 }
 
