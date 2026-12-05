@@ -1,0 +1,21 @@
+$kind: http-request
+url: "{{base_url}}/v2/bookings"
+method: POST
+headers:
+  x-api-key: "{{api_key}}"
+  Authorization: Bearer {{token_staff}}
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "customerName": ""
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('Status 400 Bad Request untuk body tidak valid', function () {
+        pm.response.to.have.status(400);
+      });
+    language: text/javascript
+order: 15000

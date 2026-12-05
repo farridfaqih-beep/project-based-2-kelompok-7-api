@@ -1,0 +1,22 @@
+$kind: http-request
+url: "{{base_url}}/login"
+method: POST
+headers:
+  x-api-key: "{{api_key}}"
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "username": "{{lockout_test_username}}",
+      "password": "salah-4"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('Percobaan ke-4 ditolak 429 Too Many Requests', function () {
+        pm.response.to.have.status(429);
+        pm.expect(pm.response.json()).to.have.property('error');
+      });
+    language: text/javascript
+order: 4000
