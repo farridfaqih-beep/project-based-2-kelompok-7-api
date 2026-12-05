@@ -7,14 +7,48 @@ console.log('Fivian Dwi Intan - F5512510025');
 // ---------- IMPORTS DAN KONFIGURASI ----------
 const http = require('http');
 const fs = require('fs/promises');
+const fsSync = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
-const PORT = Number(process.env.PORT || 4000);
 const DATA_FILE = path.join(__dirname, 'data', 'bookings.json');
 const PACKAGES_FILE = path.join(__dirname, 'data', 'packages.json');
+const USERS_FILE = path.join(__dirname, 'data', 'users.json');
+const ENV_FILE = path.join(__dirname, '.env');
 
 const V1_SUNSET = 'Wed, 30 Jun 2027 00:00:00 GMT';
 const VALID_STATUSES = ['menunggu', 'dikonfirmasi', 'selesai', 'dibatalkan'];
+const LOCKOUT_MAX_ATTEMPTS = 3;
+const LOCKOUT_DURATION_MS = 60 * 1000;
+
+// ---------- PEMBACAAN ENVIRONMENT ----------
+function muatEnvFallback() {
+  if (!fsSync.existsSync(ENV_FILE)) return;
+  const isi = fsSync.readFileSync(ENV_FILE, 'utf8');
+  for (const barisMentah of isi.split(/\r?\n/)) {
+    const baris = barisMentah.trim();
+    if (!baris || baris.startsWith('#')) continue;
+    const idx = baris.indexOf('=');
+    if (idx === -1) continue;
+    const key = baris.slice(0, idx).trim();
+    const val = baris.slice(idx + 1).trim();
+    if (key && process.env[key] === undefined) {
+      process.env[key] = val;
+    }
+  }
+}
+
+muatEnvFallback();
+
+const PORT = Number(process.env.PORT || 4000);
+const API_KEY = process.env.API_KEY;
+const TOKEN_SECRET = process.env.TOKEN_SECRET;
+const TOKEN_TTL_SECONDS = Number(process.env.TOKEN_TTL_SECONDS || 3600);
+
+if (!API_KEY || !TOKEN_SECRET) {
+  console.error('API_KEY dan TOKEN_SECRET wajib diatur pada .env. Jalankan: node --env-file=.env server-bookings.js');
+  process.exit(1);
+}
 
 // ---------- DATA STORAGE ----------
 let writeQueue = Promise.resolve();
@@ -54,6 +88,16 @@ async function simpanData(data) {
 async function bacaPackages() {
   const isi = await fs.readFile(PACKAGES_FILE, 'utf8');
   return JSON.parse(isi);
+}
+
+async function bacaUsers() {
+  try {
+    const isi = await fs.readFile(USERS_FILE, 'utf8');
+    return JSON.parse(isi);
+  } catch (err) {
+    if (err.code === 'ENOENT') return [];
+    throw err;
+  }
 }
 
 function buatIdBookingBaru(data) {
@@ -184,6 +228,166 @@ function validasiV2(input, packages) {
   };
 }
 
+// ---------- CRYPTO DAN AUTENTIKASI ----------
+const loginFailures = new Map();
+
+function samaAman(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+function passwordCocok(password, user) {
+  const hash = crypto.scryptSync(password, user.salt, 32).toString('hex');
+  return samaAman(hash, user.passwordHash);
+}
+
+function keBase64Url(data) {
+  return Buffer.from(JSON.stringify(data)).toString('base64url');
+}
+
+function tandaTangan(teks) {
+  return crypto.createHmac('sha256', TOKEN_SECRET).update(teks).digest('base64url');
+}
+
+function buatToken(user) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = keBase64Url({ alg: 'HS256', typ: 'JWT' });
+  const payload = keBase64Url({
+    sub: String(user.id),
+    username: user.username,
+    role: user.role,
+    iat: now,
+    exp: now + TOKEN_TTL_SECONDS
+  });
+  const ttd = tandaTangan(`${header}.${payload}`);
+  return `${header}.${payload}.${ttd}`;
+}
+
+function bacaToken(token) {
+  const bagian = token.split('.');
+  if (bagian.length !== 3) {
+    throw buatError(401, 'Format token tidak valid');
+  }
+  const [header, payload, ttd] = bagian;
+  if (!samaAman(ttd, tandaTangan(`${header}.${payload}`))) {
+    throw buatError(401, 'Tanda tangan token tidak cocok');
+  }
+  let isi;
+  try {
+    isi = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  } catch {
+    throw buatError(401, 'Payload token tidak valid');
+  }
+  if (typeof isi.exp !== 'number' || isi.exp < Math.floor(Date.now() / 1000)) {
+    throw buatError(401, 'Token sudah kedaluwarsa, silakan login kembali');
+  }
+  return isi;
+}
+
+function bacaPengguna(req) {
+  const nilai = req.headers['authorization'];
+  if (!nilai || !nilai.startsWith('Bearer ')) {
+    return null;
+  }
+  return bacaToken(nilai.slice(7).trim());
+}
+
+function periksaLockout(username) {
+  const state = loginFailures.get(username);
+  if (!state || !state.lockedUntil) return;
+  const sisaMs = state.lockedUntil - Date.now();
+  if (sisaMs > 0) {
+    const sisaDetik = Math.ceil(sisaMs / 1000);
+    throw buatError(429, `Terlalu banyak percobaan login gagal. Coba lagi dalam ${sisaDetik} detik.`);
+  }
+  loginFailures.delete(username);
+}
+
+function catatKegagalanLogin(username) {
+  const prev = loginFailures.get(username) || { count: 0, lockedUntil: null };
+  const nextCount = prev.count + 1;
+  if (nextCount >= LOCKOUT_MAX_ATTEMPTS) {
+    loginFailures.set(username, { count: nextCount, lockedUntil: Date.now() + LOCKOUT_DURATION_MS });
+  } else {
+    loginFailures.set(username, { count: nextCount, lockedUntil: null });
+  }
+}
+
+function hapusKegagalanLogin(username) {
+  loginFailures.delete(username);
+}
+
+// ---------- API KEY DAN ROLE ----------
+function periksaApiKey(req) {
+  const kunci = req.headers['x-api-key'];
+  if (!kunci || typeof kunci !== 'string') {
+    throw buatError(401, 'API key tidak disertakan. Kirim melalui header x-api-key');
+  }
+  if (!samaAman(kunci, API_KEY)) {
+    throw buatError(401, 'API key tidak dikenal');
+  }
+}
+
+function wajibLogin(pengguna) {
+  if (!pengguna) {
+    throw buatError(401, 'Anda belum login. Kirim token melalui header Authorization');
+  }
+  return pengguna;
+}
+
+function wajibRole(pengguna, roleYangBoleh) {
+  wajibLogin(pengguna);
+  if (!roleYangBoleh.includes(pengguna.role)) {
+    throw buatError(403, `Role ${pengguna.role} tidak berhak melakukan tindakan ini`);
+  }
+  return pengguna;
+}
+
+async function tanganiLogin(req, res) {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    return kirimError(res, 405, 'Endpoint /login hanya menerima method POST');
+  }
+  const input = await bacaBody(req);
+  const lengkap = input !== null
+    && typeof input.username === 'string' && input.username.trim() !== ''
+    && typeof input.password === 'string' && input.password !== '';
+  if (!lengkap) {
+    return kirimError(res, 400, 'Body harus memuat username dan password');
+  }
+  const username = input.username.trim();
+  periksaLockout(username);
+  const users = await bacaUsers();
+  const user = users.find((u) => u.username === username);
+  if (!user || !passwordCocok(input.password, user)) {
+    catatKegagalanLogin(username);
+    return kirimError(res, 401, 'Username atau password salah');
+  }
+  hapusKegagalanLogin(username);
+  return kirimJSON(res, 200, {
+    token: buatToken(user),
+    tokenType: 'Bearer',
+    expiresIn: TOKEN_TTL_SECONDS
+  });
+}
+
+async function tanganiMe(req, res) {
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    return kirimError(res, 405, 'Endpoint /me hanya menerima method GET');
+  }
+  const pengguna = wajibRole(bacaPengguna(req), ['admin', 'staff']);
+  const sisaDetik = Math.max(0, pengguna.exp - Math.floor(Date.now() / 1000));
+  return kirimJSON(res, 200, {
+    id: Number(pengguna.sub) || pengguna.sub,
+    username: pengguna.username,
+    role: pengguna.role,
+    expiresIn: sisaDetik
+  });
+}
+
 // ---------- REFNUSA (SEMENTARA DARI PBL 1) ----------
 async function cekHariLibur(tanggal) {
   try {
@@ -281,7 +485,6 @@ async function buatBookingBersama(dataValid) {
   const [data, packages] = await Promise.all([bacaData(), bacaPackages()]);
   const id = buatIdBookingBaru(data);
   const holidayInfo = await cekHariLibur(dataValid.eventDate);
-
   const recordBaru = {
     id,
     nama_pelanggan: dataValid.customerName,
@@ -293,7 +496,6 @@ async function buatBookingBersama(dataValid) {
     informasi_tanggal: holidayInfo,
     informasi_cuaca: null
   };
-
   data.push(recordBaru);
   await simpanData(data);
   return { record: recordBaru, packages };
@@ -302,9 +504,7 @@ async function buatBookingBersama(dataValid) {
 async function ubahBookingBersama(id, dataValid) {
   const [data, packages] = await Promise.all([bacaData(), bacaPackages()]);
   const index = data.findIndex((b) => b.id === id);
-  if (index === -1) {
-    throw buatError(404, `Booking dengan id ${id} tidak ditemukan`);
-  }
+  if (index === -1) throw buatError(404, `Booking dengan id ${id} tidak ditemukan`);
   const holidayInfo = await cekHariLibur(dataValid.eventDate);
   data[index] = {
     id,
@@ -324,9 +524,7 @@ async function ubahBookingBersama(id, dataValid) {
 async function hapusBookingBersama(id) {
   const data = await bacaData();
   const index = data.findIndex((b) => b.id === id);
-  if (index === -1) {
-    throw buatError(404, `Booking dengan id ${id} tidak ditemukan`);
-  }
+  if (index === -1) throw buatError(404, `Booking dengan id ${id} tidak ditemukan`);
   data.splice(index, 1);
   await simpanData(data);
   return true;
@@ -351,6 +549,7 @@ async function tanganiRestV1(req, res, url, alamat) {
       return kirimJSON(res, 200, hasil.map(keBentukV1));
     }
     if (req.method === 'POST') {
+      wajibRole(bacaPengguna(req), ['admin', 'staff']);
       const [input, packages] = await Promise.all([bacaBody(req), bacaPackages()]);
       const { error, data: dataValid } = validasiV1(input, packages);
       if (error) return kirimError(res, 400, error);
@@ -390,6 +589,7 @@ async function tanganiRestV1(req, res, url, alamat) {
     return kirimJSON(res, 200, keBentukV1(item));
   }
   if (req.method === 'PUT') {
+    wajibRole(bacaPengguna(req), ['admin', 'staff']);
     const [input, packages] = await Promise.all([bacaBody(req), bacaPackages()]);
     const { error, data: dataValid } = validasiV1(input, packages);
     if (error) return kirimError(res, 400, error);
@@ -397,6 +597,7 @@ async function tanganiRestV1(req, res, url, alamat) {
     return kirimJSON(res, 200, keBentukV1(record));
   }
   if (req.method === 'DELETE') {
+    wajibRole(bacaPengguna(req), ['admin']);
     await hapusBookingBersama(id);
     res.writeHead(204);
     return res.end();
@@ -442,6 +643,7 @@ async function tanganiRestV2(req, res, url, alamat) {
       return kirimJSON(res, 200, hasil);
     }
     if (req.method === 'POST') {
+      wajibRole(bacaPengguna(req), ['admin', 'staff']);
       const [input, packages] = await Promise.all([bacaBody(req), bacaPackages()]);
       const { error, data: dataValid } = validasiV2(input, packages);
       if (error) return kirimError(res, 400, error);
@@ -487,6 +689,7 @@ async function tanganiRestV2(req, res, url, alamat) {
     return kirimJSON(res, 200, keBentukV2(item, packages, true));
   }
   if (req.method === 'PUT') {
+    wajibRole(bacaPengguna(req), ['admin', 'staff']);
     const [input, packages] = await Promise.all([bacaBody(req), bacaPackages()]);
     const { error, data: dataValid } = validasiV2(input, packages);
     if (error) return kirimError(res, 400, error);
@@ -494,6 +697,7 @@ async function tanganiRestV2(req, res, url, alamat) {
     return kirimJSON(res, 200, keBentukV2(record, pkgs, true));
   }
   if (req.method === 'DELETE') {
+    wajibRole(bacaPengguna(req), ['admin']);
     await hapusBookingBersama(id);
     res.writeHead(204);
     return res.end();
@@ -509,6 +713,15 @@ async function router(req, res) {
 
   if (segmen[0] === 'v1') {
     res.setHeader('Sunset', V1_SUNSET);
+  }
+
+  periksaApiKey(req);
+
+  if (segmen[0] === 'login' && segmen.length === 1) {
+    return tanganiLogin(req, res);
+  }
+  if (segmen[0] === 'me' && segmen.length === 1) {
+    return tanganiMe(req, res);
   }
 
   const versi = segmen[0];
