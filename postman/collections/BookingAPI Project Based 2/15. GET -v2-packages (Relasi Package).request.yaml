@@ -1,0 +1,16 @@
+$kind: http-request
+name: 15. GET /v2/packages (Relasi Package)
+url: "{{base_url}}/v2/packages"
+method: GET
+headers:
+  x-api-key: "{{api_key}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('Status 200 dan daftar 4 paket acara', function () {
+        pm.response.to.have.status(200);
+        const data = pm.response.json();
+        pm.expect(data).to.be.an('array').with.lengthOf(4);
+      });
+    language: text/javascript
+order: 19000
