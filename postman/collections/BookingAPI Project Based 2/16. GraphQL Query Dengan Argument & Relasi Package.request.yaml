@@ -1,0 +1,26 @@
+$kind: http-request
+url: "{{base_url}}/graphql"
+method: POST
+headers:
+  x-api-key: "{{api_key}}"
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "query": "query { bookings(packageId: 2) { id customerName package { id name } } }"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('Status 200 tanpa errors dan memuat relasi package', function () {
+        pm.response.to.have.status(200);
+        const json = pm.response.json();
+        pm.expect(json.errors).to.be.undefined;
+        pm.expect(json.data.bookings).to.be.an('array');
+        if (json.data.bookings.length > 0) {
+          pm.expect(json.data.bookings[0].package).to.have.property('name');
+        }
+      });
+    language: text/javascript
+order: 20000

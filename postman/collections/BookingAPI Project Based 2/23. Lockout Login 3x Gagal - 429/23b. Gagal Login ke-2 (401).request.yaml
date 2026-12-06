@@ -1,0 +1,18 @@
+$kind: http-request
+url: "{{base_url}}/login"
+method: POST
+headers:
+  x-api-key: "{{api_key}}"
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "username": "{{lockout_test_username}}",
+      "password": "salah-2"
+    }
+scripts:
+  - type: afterResponse
+    code: pm.test('Gagal ke-2 status 401', function () { pm.response.to.have.status(401); });
+    language: text/javascript
+order: 2000
