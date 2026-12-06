@@ -1,15 +1,12 @@
-
 {
   "name": "project_based-1",
   "version": "1.0.0",
   "description": "Sistem Manajemen Booking Paket dengan Integrasi Kalender Hari Libur",
   "main": "server-bookings.js",
   "scripts": {
-    "start": "node --env-file=.env server-bookings.js",
-    "dev": "node --watch --env-file=.env server-bookings.js",
-    "client": "node --env-file=.env client-bookings.js",
-    "user:create": "node buat-user.js",
-    "check": "node --check server-bookings.js && node --check client-bookings.js && node --check buat-user.js"
+    "start": "node server-bookings.js",
+    "client": "node client-bookings.js",
+    "check": "node --check server-bookings.js && node --check client-bookings.js"
   },
   "keywords": [],
   "author": "",

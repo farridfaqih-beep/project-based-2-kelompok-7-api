@@ -1,7 +1,9 @@
 # Use this workspace to collaborate
 workspace:
-  id: aa098255-bc91-46c8-a049-5b12d80eba95
+  id: 103854ff-b19b-4b0a-8cce-788653bc2857
 
-localResources:
-  specs:
-    - ../openapi.yaml
+# All resources in the `postman/` folder are automatically registered in Local View.
+# Point to additional files outside the `postman/` folder to register them individually. Example:
+#localResources:
+#  collections:
+#    - ../tests/E2E Test Collection/

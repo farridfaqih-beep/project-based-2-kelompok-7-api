@@ -16,7 +16,6 @@ const DATA_FILE = path.join(__dirname, 'data', 'bookings.json');
 const PACKAGES_FILE = path.join(__dirname, 'data', 'packages.json');
 const USERS_FILE = path.join(__dirname, 'data', 'users.json');
 const ENV_FILE = path.join(__dirname, '.env');
-const OPENAPI_FILE = path.join(__dirname, 'openapi.yaml');
 
 const V1_SUNSET = 'Wed, 30 Jun 2027 00:00:00 GMT';
 const VALID_STATUSES = ['menunggu', 'dikonfirmasi', 'selesai', 'dibatalkan'];
@@ -1101,26 +1100,7 @@ async function tanganiGraphQL(req, res) {
   });
   return kirimJSON(res, 200, hasil);
 }
-// ---------- OPENAPI HANDLER ----------
-async function tanganiOpenAPI(req, res) {
-  if (req.method !== 'GET') {
-    res.setHeader('Allow', 'GET');
-    return kirimError(res, 405, 'Endpoint /openapi.yaml hanya menerima method GET');
-  }
-  try {
-    const isi = await fs.readFile(OPENAPI_FILE, 'utf8');
-    res.writeHead(200, {
-      'Content-Type': 'text/yaml; charset=utf-8',
-      'Content-Length': Buffer.byteLength(isi)
-    });
-    return res.end(isi);
-  } catch (err) {
-    if (err.code === 'ENOENT') {
-      return kirimError(res, 404, 'File openapi.yaml tidak ditemukan');
-    }
-    throw err;
-  }
-}
+
 // ---------- MAIN ROUTER ----------
 async function router(req, res) {
   const url = new URL(req.url, 'http://localhost');
@@ -1129,9 +1109,7 @@ async function router(req, res) {
   if (segmen[0] === 'v1') {
     res.setHeader('Sunset', V1_SUNSET);
   }
-if (segmen[0] === 'openapi.yaml' && segmen.length === 1) {
-  return tanganiOpenAPI(req, res);
-}
+
   periksaApiKey(req);
 
   if (segmen[0] === 'login' && segmen.length === 1) return tanganiLogin(req, res);
