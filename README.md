@@ -5,6 +5,17 @@ Proyek akhir (**Evaluasi Sub-CPMK 5 / Project Based Learning 2**) mata kuliah **
 Sistem ini menyediakan layanan **RESTful API (`/v1` & `/v2`)** dan **GraphQL (`/graphql`)** untuk pencatatan pemesanan paket acara (`Prewedding`, `Wedding`, `Graduation`, `Family`) di **Kota Palu dan Sulawesi Tengah**, lengkap dengan keamanan berlapis, dokumentasi OpenAPI 3.0.3, serta integrasi dua public API lokal/nasional.
 
 ---
+## Anggota Kelompok 7
+
+**Mata Kuliah:** Rekayasa API
+
+| No. | Nama Anggota | NIM |
+|:---:|---|:---:|
+| 1 | Muhammad Fariid Faqih | F5512510007 |
+| 2 | Muhamad Algifahri | F5512510008 |
+| 3 | Selli Selvianti | F5512510023 |
+| 4 | Fivian Dwi Intan | F5512510025 |
+
 
 ## 1. Spesifikasi Teknologi & Arsitektur
 
