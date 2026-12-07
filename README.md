@@ -9,6 +9,10 @@ Sistem ini menyediakan layanan **RESTful API (`/v1` & `/v2`)** dan **GraphQL (`/
 
 **Mata Kuliah:** Rekayasa API
 
+**Teknik Informatika A**
+
+**Project Based 2**
+
 | No. | Nama Anggota | NIM |
 |:---:|---|:---:|
 | 1 | Muhammad Fariid Faqih | F5512510007 |
@@ -60,8 +64,7 @@ project-based-2-kelompok-7-api/
 ├── .gitignore                        # [COMMIT] Pengabaian .env, users.json, api-keys.json, node_modules
 ├── package.json                      # [COMMIT] Konfigurasi & scripts (hanya graphql@16)
 ├── package-lock.json                 # [COMMIT] Lockfile dependency
-├── README.md                         # [COMMIT] Modul pengerjaan ulang tim (Orang 1–4)
-└── README_UTAMA.md                   # [COMMIT] Dokumentasi utama API
+├── README.md                         # [COMMIT] Dokumentasi utama API
 ```
 
 ---
